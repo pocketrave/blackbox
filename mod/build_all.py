@@ -44,6 +44,10 @@ import launch as LA
 import l3map as L3M
 import paint as PT
 import touch as TC
+import korg as KG
+import usbfix as UF
+import songmidi as SGM
+import usbdog as UD
 import menu as MN
 import preview as PV
 import migrate as MG
@@ -60,6 +64,10 @@ import modcc as MC
 import clipdeco as CD
 import midiind as MD
 import padbar as PB
+import silent as SIL
+import emptyclip as EC                       # v088
+import colch as CC
+import reclaunch as RL                       # v089
 
 LEGACY = os.environ.get("BB_LEGACY_CAVES") == "1"
 BANK1_END = 0x08100000                     # v039 (hardware): an image past flash bank 1 fails "Unable to verify"
@@ -160,7 +168,7 @@ def modram_fields():
          ("QCELL 8", S + LA.QCELL_OFF, 8), ("menu", S + MN.MENU_OFF, 1), ("preview gen", S + PV.PV_GEN_OFF, 1),
          ("colpage", S + CM.COLPAGE_OFF, 1), ("colname kbd", S + CN.KBD_OFF, 1), ("last clip row", S + HS.LAST_OFF, 1),
          ("flashing header", S + HS.FLASH_OFF, 1), ("preview tiles", S + PV.PV_BASE, 40 * PV.PV_TILE),
-         ("preview scratch", S + PV.PV_SCR, 0x184), ("midi PROD", S + MI.PROD_OFF, 8), ("midi SEEN", S + MI.SEEN_OFF, 8),
+         ("preview scratch", S + PV.PV_SCR, 0x184), ("midi PROD (v075: lo nibble 111-118, hi nibble 103-110)", S + MI.PROD_OFF, 8), ("midi SEEN (same nibbles)", S + MI.SEEN_OFF, 8),
          ("sim MIDI injector / test flags (sim only)", S + 2120, 24), ("colname name buffer", S + CN.NAMEBUF_OFF, 8),
          ("colname table 3 x ptr", S + CN.TABLE_OFF, 12), ("hdrsel tick", S + HS.FLASH_T_OFF, 4),
          ("trig HELD", S + TR.HELD_OFF, 1), ("trig MIDI", S + TR.MIDI_OFF, 1), ("trig LATCH", S + TR.LATCH_OFF, 1),
@@ -170,6 +178,11 @@ def modram_fields():
          ("phase5/6 scratch", P5.SCRATCH_OFF, 24), ("FX label buffers 2 x 16", FXP.LBUF_OFF, 2 * FXP.LBUF_LEN),
          ("modcc mbox 8 x u32", MC.MBOX_OFF, 4 * MC.NSLOT),
          ("MIDI in tick (v070)", S + MD.T_OFF, 4),
+         ("korg stop mask / frame prod / frame seen (v076)", S + KG.STOPM_OFF, 3),
+         ("korg LEDs: sent x 3, slot, cycle, tick (v077)", S + KG.LED_OFF, KG.LED_LEN),
+         ("korg LEDs: plays x 2, next column (v078)", S + KG.PLAYS_OFF, 3),
+         ("korg PLAY LED / clock seen (v087)", S + KG.PLAYB_OFF, 1),
+         ("ctrl surface setting (v079)", S + KG.SURF_OFF, 1),
          ("clip label LTAB 2 x ptr", CD.SLOT_1F3 + CD.LTAB_IN_SLOT, 8), ("clip label LBUF", CD.SLOT_1F3 + CD.LBUF_IN_SLOT, 9)]
     return f
 
@@ -194,6 +207,7 @@ def build():
     p.expect(S1_DETOUR_OWNER, S1_OWNER_ORIG)
     p.expect(P5.HOOK_A, P5.HOOK_A_ORIG)
     p.expect(P5.HOOK_B, P5.HOOK_B_ORIG)
+    p.expect(MI.PADSKIP_SITE, MI.PADSKIP_ORIG)
     hc_orig = bytes(p.data[P5.HOOK_C - BASE:P5.HOOK_C - BASE + 4])
     if hc_orig != T.bl(P5.HOOK_C, P5.HOOK_C_TARGET):
         raise PatchError("hook C site changed")
@@ -240,6 +254,8 @@ def build():
     p.expect(TC.VT_PRESS_SITE, TC.VT_PRESS_ORIG)
     p.expect(TC.VT_REL_SITE, TC.VT_REL_ORIG)
     p.expect(TC.ENC_SITE, TC.ENC_ORIG)
+    p.expect(KG.KIN_SITE, KG.KIN_ORIG)                                          # v076
+    p.expect(KG.KDR_SITE, KG.KDR_ORIG)
     p.expect(SY.SP_SITE, SY.SP_ORIG)
     p.expect(SY.ECHO_SITE, SY.ECHO_ORIG)
     p.expect(SY.ADD_SITE, SY.ADD_ORIG)
@@ -250,6 +266,11 @@ def build():
     p.expect(SY.PP_SITE, SY.PP_ORIG)
     p.expect(SPL.POOL_VER, struct.pack("<I", SPL.ORIG_VER))
     p.expect(SS.H2_SITE, SS.H2_ORIG)
+    for s_, o_ in CC.POST_SITES:                                                 # v074 0xAF posts
+        if o_ != T.bl(s_, CC.PARAMPOST):
+            raise PatchError("v074 0xAF post table wrong at %08X" % s_)
+        p.expect(s_, o_)
+    p.expect(RL.SITE, RL.ORIG)                                                  # v089
     p.expect(TR.SETSTEP, TR.SETSTEP_ORIG)                                       # v053
     p.expect(TR.GATE, TR.GATE_ORIG)
     p.expect(TR.REG_COUNT_SITE, TR.REG_COUNT_ORIG)
@@ -282,6 +303,10 @@ def build():
     tag_va = p.append(TAG, align=4)
     table_va = p.append(b"".join(struct.pack("<I", t) for t in P5.QUANT_TICKS), align=4)
     fmt_va = p.append(P6.FMT, align=4)
+    surf_label_va = p.append(KG.SURF_LABEL, align=4)                              # v079
+    surf_tag_va = p.append(KG.SURF_TAG, align=4)
+    surf_names_va = [p.append(n, align=4) for n in KG.SURF_NAMES]
+    surf_tab_va = p.append(b"".join(struct.pack("<I", v) for v in surf_names_va), align=4)
 
     def emit(fn):
         va = BASE + len(p.data) + ((4 - len(p.data) % 4) % 4)
@@ -306,6 +331,15 @@ def build():
         c += T.movw(1, NEW_ID)
         c += T.mov_reg(0, 8)
         c += T.bl(va + len(c), REGISTER_ENUM_PARAM)
+        c += T.ldr_imm32(3, surf_tag_va)     # v079 Ctrl Surface
+        c += T.str_sp(3, 4)
+        c += T.movs_imm8(3, len(KG.SURF_NAMES))
+        c += T.str_sp(3, 0)
+        c += T.ldr_imm32(3, surf_tab_va)
+        c += T.ldr_imm32(2, surf_label_va)
+        c += T.movw(1, KG.SURF_ID)
+        c += T.mov_reg(0, 8)
+        c += T.bl(va + len(c), REGISTER_ENUM_PARAM)
         c += T.bl(va + len(c), va_slfix)     # v058
         c += T.bl(va + len(c), va_labinit)   # v060
         c += T.bl(va + len(c), va_moddesc)   # v063
@@ -318,6 +352,10 @@ def build():
         c = b""
         c += T.movs_imm8(2, DEFAULT_VALUE)
         c += T.movw(1, NEW_ID)
+        c += T.mov_reg(0, 4)
+        c += T.bl(va + len(c), ADD_PARAM)
+        c += T.movs_imm8(2, 0)               # v079 Ctrl Surface: None
+        c += T.movw(1, KG.SURF_ID)
         c += T.mov_reg(0, 4)
         c += T.bl(va + len(c), ADD_PARAM)
         c += S1_OWNER_ORIG
@@ -361,7 +399,7 @@ def build():
     va_desc = emit(s1_desc)
     va_owner = emit(s1_owner)
     va_a = emit(P5.cave_a)
-    va_b = emit(P5.cave_b)
+    va_b = emit(lambda v, L: P5.cave_b(v, L, MI.PRESET_PREV, MI.PRESET_NEXT))   # v075: preset notes 101 / 102
     va_c = emit(lambda v, L: P5.cave_c(v, L, table_va))
     va_name = emit(P6.name_of)
 
@@ -420,7 +458,7 @@ def build():
     l3inv_va = p.append(L3M.inv_table(), align=4)
     l3eng_va = p.append(L3M.eng_offsets(), align=4)
     digits_va = p.append(PT.DIGITS, align=4)
-    va_colstate = emit(lambda v, L: PT.colstate(v, L, l3hosts_va, l3inv_va, l3eng_va))
+    va_colstate = emit(lambda v, L: PT.colstate(v, L, l3hosts_va, l3inv_va, l3eng_va, empty_table_va=l3map_va))   # v088
     va_paint = emit_legacy(lambda v, L: PT.paint(v, L, va_colstate, l3map_va, digits_va))
     # v028 L3 touch + selection + TL/TR
     l3desc_va = p.append(L3M.descs(), align=4)
@@ -446,7 +484,9 @@ def build():
     va_spstock = emit(SY.stock_sp)
     va_sync = emit(lambda v, L: SY.sync(v, L, va_spstock, va_stream, va_findp, inv80_va, l3map_va, l3hosts_va,
                                         per_clip=True))                       # v042
-    va_selclip = emit(lambda v, L: TC.selclip(v, L, l3map_va, guard=True))          # v047: ignores a header
+    va_afw = emit(lambda v, L: CC.afw(v, L, l3hosts_va))                          # v074 keyboard -> column host
+    va_afp = emit(lambda v, L: CC.afp(v, L, va_afw))
+    va_selclip = emit(lambda v, L: TC.selclip(v, L, l3map_va, guard=True, afp_va=va_afp))   # v047 header; v074 AFP
     va_launch3 = emit_legacy(lambda v, L: LA.launch(v, L, l3map_va, l3hosts_va, va_dirty, reserve0=True))
     va_c3c = emit_legacy(lambda v, L: LA.c3(v, L, va_c, va_launch3))
     va_trel3 = emit_legacy(lambda v, L: TC.trel(v, L, l3desc_va, va_dirty, l3map_va, selclip_va=va_selclip))
@@ -483,12 +523,29 @@ def build():
     # v039 mini note preview on every clip tile (stock builder, cached per tile, static)
     va_migr = emit(MG.migr)                                                      # v041: old presets
     va_pvinv = emit(PV.pvinv)                                                    # v042: no conversion here
-    va_uplw = emit(lambda v, L: MG.uplw(v, L, va_migr))                           # v042: convert before uploads
+    va_silc = emit(SIL.silc)                                                     # v073: non-host cells 0xBE = 0
+    va_uplw = emit(lambda v, L: MG.uplw(v, L, va_migr, va_silc))                  # v042: convert before uploads
     # v043 MIDI notes 111-118 = a tap on column 1-8 in the selected row
-    va_midib = emit(lambda v, L: MI.midib(v, L, va_b, fill_lo=TR.FILL_LO))      # v055 fill notes 119-126
-    va_tap = emit(lambda v, L: MI.tap(v, L, l3map_va, va_colstate, va_selclip, va_dirty))
-    va_mcons = emit(lambda v, L: MI.mcons(v, L, va_tap, lastrow=True))            # v047: header -> last clip row
-    va_fsync = emit(lambda v, L: TR.fillsync(v, L, va_mcons, va_dirty))          # v053: fill masks, BACK release
+    va_midib = emit(lambda v, L: MI.midib(v, L, va_b, fill_lo=TR.FILL_LO,      # v055 fill notes 119-126
+                                          row2_lo=MI.ROW2_LO))                # v075 notes 103-110: the row below
+    va_tap = emit(lambda v, L: MI.tap(v, L, l3map_va, va_colstate, va_selclip, va_dirty, nosel_arg=True))   # v075
+    va_mcons = emit(lambda v, L: MI.mcons2(v, L, va_tap))                         # v075: two rows (v047 header rule)
+    va_padskip = emit(MI.padskip)                                                 # v075: 101-104 skip stock pad actions
+    # v076 Korg nanoKONTROL2 on USB: control notes on any channel (korg.py)
+    va_settop = emit(KG.settop)
+    va_kframe = emit(lambda v, L: KG.frame(v, L, va_settop, va_selclip, va_dirty))
+    va_kcon = emit(lambda v, L: KG.kcon(v, L, va_kframe, va_colstate, va_dirty, va_mcons))
+    va_kpost = emit(KG.kpost)
+    va_kact = emit(lambda v, L: KG.kact(v, L, va_kpost))
+    va_kident = emit(KG.kident)                                                  # v077: LEDs
+    va_kecho = emit(lambda v, L: KG.kecho(v, L, va_kident))
+    va_kclk = emit(KG.kclk)                                                      # v087: PLAY LED
+    va_kplay = emit(KG.kplay)
+    va_kled = emit(lambda v, L: KG.kled(v, L, va_kident, l3map_va, va_kplay))
+    va_kcc = emit(KG.kcc)                                                        # v081: knobs / faders -> MIDI OUT
+    va_kin = emit(lambda v, L: KG.kin(v, L, va_kact, va_kecho, va_kcc, va_kident))
+    va_kdr = emit(lambda v, L: KG.kdr(v, L, va_kact, va_kecho, va_kcc, va_kident))
+    va_fsync = emit(lambda v, L: TR.fillsync(v, L, va_kcon, va_dirty))           # v053: fill masks, BACK release; v076 KCON
     va_c3m = emit_legacy(lambda v, L: MI.c3m(v, L, va_c, va_mcons, va_launch5))
     va_pvbuild = emit(lambda v, L: PV.pvbuild(v, L, l3map_va, qtable_va))
     va_pvtile = emit(lambda v, L: PV.pvtile(v, L, va_pvbuild))
@@ -514,14 +571,17 @@ def build():
     va_colopen = emit(lambda v, L: CM.colopen(v, L, l3desc_va, va_nameprep))
     va_colret = emit(lambda v, L: CM.colret(v, L, va_selclip, clear_kbd=True, kbdf_off=CD.KBDF_OFF))   # v066
     va_fxmodcc = emit(lambda v, L: MC.fxmodcc(v, L, va_ccapply, va_fsync))       # v063: CC -> pad FX sends
-    va_c3n = emit(lambda v, L: CM.c3n(v, L, va_c, va_colret, va_fxmodcc, va_launch5))   # v063: FXMODCC, FILLSYNC, MCONS
+    va_silp = emit(lambda v, L: SIL.silp(v, L, va_silc, va_dirty))              # v073: every UI pass
+    va_emps = emit(lambda v, L: EC.emps(v, L, l3hosts_va, l3map_va, va_colstate, va_findp, va_dirty))   # v088
+    va_recl = emit(lambda v, L: RL.recl(v, L, l3hosts_va))                        # v089: REC launches the selected clip's column
+    va_c3n = emit(lambda v, L: CM.c3n(v, L, va_c, va_colret, va_fxmodcc, va_launch5, va_silp, va_emps))   # v063 FXMODCC; v073 SILP
     va_trel5 = emit_legacy(lambda v, L: TC.trel(v, L, l3desc_va, va_dirty, l3map_va, selclip_va=va_selclip,
                                          menutap_va=va_mtap, colopen_va=va_colopen))
     # v047 selectable header row
-    va_hsel = emit(HS.hsel)
+    va_hsel = emit(lambda v, L: HS.hsel(v, L, afp_va=va_afp))                    # v074: + AFP
     va_hdrcol = emit(HS.hdrcol)
     va_infow = emit(lambda v, L: HS.infow(v, L, va_colopen))
-    va_enc4 = emit(lambda v, L: TC.enc(v, L, va_dirty, selclip_va=va_selclip, header=True))
+    va_enc4 = emit(lambda v, L: TC.enc2(v, L, va_dirty, va_selclip, va_settop))             # v075: TL/TR columns, BL/BR rows
     va_trel6 = emit(lambda v, L: TC.trel(v, L, l3desc_va, va_dirty, l3map_va, selclip_va=va_selclip,
                                          menutap_va=va_mtap, colopen_va=va_colopen, hsel_va=va_hsel,
                                          hstop=True))   # v056: header tap stops the column again
@@ -531,7 +591,7 @@ def build():
     va_tbact = emit(lambda v, L: TBR.tbact(v, L, va_colopen, va_selclip))
     va_tbtap = emit(lambda v, L: TBR.tbtap(v, L, va_tbact))
     va_rolldraw = emit(lambda v, L: TBR.rolldraw(v, L, fill=True))                 # v053 one-row toolbar + FILL
-    va_rowmk = emit(PT.rowmark)                                                   # v043: MIDI row corners
+    va_rowmk = emit(PT.rowmark2)                                                  # v075: corners around both MIDI rows
     va_filltile = emit(lambda v, L: TR.filltile(v, L, l3map_va))                   # v055 fill tile rule
     va_clipcol = emit(lambda v, L: CD.clipcol(v, L, l3map_va))                     # v065 clip colour fill
     va_cliplab = emit(lambda v, L: CD.cliplab(v, L, l3map_va))                     # v066 clip label on the grid
@@ -565,14 +625,19 @@ def build():
     md_str_va = p.append(MD.M_STR, align=4)                                       # v070 MIDI-in indicator
     va_midit = emit(MD.midit)
     va_mind = emit(lambda v, L: MD.mind(v, L, md_str_va, va_tcol))
+    va_unote = emit(UD.note)                                                      # v083 USB receive watchdog
+    va_usofw = emit(UD.sofw)
 
     # ---- install ------------------------------------------------------------
     p.write_bytes(S1_DETOUR_DESC, T.bw(S1_DETOUR_DESC, va_desc) + T.nop(), expected=desc_orig)
     p.write_bytes(S1_DETOUR_OWNER, T.bw(S1_DETOUR_OWNER, va_owner), expected=S1_OWNER_ORIG)
     p.write_bytes(P5.HOOK_A, T.bw(P5.HOOK_A, va_a), expected=P5.HOOK_A_ORIG)
     p.write_bytes(P5.HOOK_B, T.bw(P5.HOOK_B, va_midib), expected=P5.HOOK_B_ORIG)        # v024: back to cave B
+    p.write_bytes(MI.PADSKIP_SITE, T.bw(MI.PADSKIP_SITE, va_padskip), expected=MI.PADSKIP_ORIG)   # v075
     p.write_bytes(P5.HOOK_C, T.bl(P5.HOOK_C, va_c3n), expected=hc_orig)       # v030: C3B
     p.write_bytes(CLOCK_FREE_SLOT, struct.pack("<H", NEW_ID), expected=b"\x00\x00")
+    p.expect(KG.SURF_SLOT - 2, bytes.fromhex("9b01")); p.expect(KG.SURF_SLOT + 2, b"\x00\x00")   # v079 Main page
+    p.write_bytes(KG.SURF_SLOT, struct.pack("<H", KG.SURF_ID), expected=b"\x00\x00")
     for (site, orig, _), va in zip(P6.SITES, va_h):
         p.write_bytes(site, T.bw(site, va), expected=orig)
     p.write_bytes(TITLE_SITE, T.bw(TITLE_SITE, va_title), expected=title_orig[:4])
@@ -597,6 +662,11 @@ def build():
     p.write_bytes(TC.VT_PRESS_SITE, struct.pack("<I", va_tpress | 1), expected=TC.VT_PRESS_ORIG)  # v028
     p.write_bytes(TC.VT_REL_SITE, struct.pack("<I", va_trel6 | 1), expected=TC.VT_REL_ORIG)        # v028
     p.write_bytes(TC.ENC_SITE, T.bw(TC.ENC_SITE, va_enc4), expected=TC.ENC_ORIG)
+    p.write_bytes(KG.KIN_SITE, T.bw(KG.KIN_SITE, va_kin) + T.nop(), expected=KG.KIN_ORIG)          # v076
+    p.write_bytes(KG.KDR_SITE, T.bw(KG.KDR_SITE, va_kdr), expected=KG.KDR_ORIG)
+    p.write_bytes(KG.LED_SITE, T.bl(KG.LED_SITE, va_kled), expected=T.bl(KG.LED_SITE, KG.SERVICE))  # v077
+    for s_ in KG.CLK_SITES:                                                      # v087
+        p.write_bytes(s_, T.bl(s_, va_kclk), expected=T.bl(s_, KG.SENDMSG))
     p.write_bytes(TBR.LOAD_SITE, T.bl(TBR.LOAD_SITE, va_topbar), expected=T.bl(TBR.LOAD_SITE, TBR.LOAD))   # v049
     p.write_bytes(TBR.TAP_SITE, T.bw(TBR.TAP_SITE, va_tbtap), expected=TBR.TAP_ORIG)                        # v049
     p.write_bytes(TBR.ROLL_VT1, struct.pack("<I", va_rolldraw | 1), expected=struct.pack("<I", TBR.ROLL_VT1_ORIG))  # v049
@@ -689,13 +759,21 @@ def build():
         p.write_bytes(s_, n_, expected=o_)
     p.write_bytes(FXP.TICK_SITE, FXP.tick_patch(), expected=FXP.TICK_ORIG)          # v069 FX tiles: progress value
     p.write_bytes(FXP.PICK_SITE, T.bl(FXP.PICK_SITE, va_fxpick), expected=FXP.PICK_ORIG)   # v069 FX pad menu picker
+    for s_, o_ in CC.POST_SITES:                                                 # v074 keyboard -> column host
+        p.write_bytes(s_, T.bl(s_, va_afw), expected=o_)
+    p.write_bytes(RL.SITE, T.bl(RL.SITE, va_recl), expected=RL.ORIG)             # v089 REC + PLAY -> own column
+    p.write_bytes(UD.NOTE_SITE, T.bw(UD.NOTE_SITE, va_unote) + T.nop(), expected=UD.NOTE_ORIG)   # v083 USB watchdog
+    p.write_bytes(UD.SOF_SLOT, struct.pack("<I", va_usofw | 1), expected=struct.pack("<I", UD.SOF | 1))
+    for s_ in UF.SITES:                                                          # v082 USB host: halt keeps the direction
+        p.write_bytes(s_, UF.NEW, expected=UF.ORIG)
+    p.write_bytes(SGM.SITE, SGM.NEW, expected=SGM.ORIG)                             # v084 a MIDI note does not switch Song Mode on
     p.verify_safety()
     out = os.path.join(OUTDIR, "BLACKBOX_all.bin")
     p.save(out)
     size = os.path.getsize(out)
     assert size <= BANK1_END - BASE, ("image is %d B, ends at 0x%08X: past flash bank 1 (0x%08X); the bootloader "
                                       "refuses it (v039)" % (size, BASE + size, BANK1_END))
-    return p, out, dict(desc=va_desc, owner=va_owner, A=va_a, B=va_b, C=va_c, N=va_name, T=va_title, TC=va_tcol, H1=va_h[0], H2=va_h[1], X=va_x, ACTV=va_actv, H3=va_h3, H4=va_h4, H5=va_h5, H6=va_h6, H7A=va_h7a, H7B=va_h7b, H7C=va_h7c, SCROLL=va_scroll, LSKIP=va_l, T0R=va_t0r, T0G=va_t0g, RD2=va_rd2, SH=va_sh, NB=va_nb, KNOB=va_knob, W1=va_w1, W2=va_w2, RO=va_ro, SH2=va_sh2, G1=va_g1, G2=va_g2, B2=va_b2, PROBE=va_probe, C2=va_c2, LAUNCH=va_launch5, C3=va_c3n, C3_OLD=va_c3e, C3M=va_c3m, COLOPEN=va_colopen, NAMEPREP=va_nameprep, NAMEFILL=va_namefill, EDITW=va_editw, NAMERET=va_nameret, COLRET=va_colret, ROWSEL=va_rowsel, PISEL=va_pisel, MIDIB=va_midib, ROWMK=va_rowmk, CPW=va_cpw, MCONS=va_mcons, TAP=va_tap, QTABLE=qtable_va, L3MAP=l3map_va, L3HOSTS=l3hosts_va, COLSTATE=va_colstate, PAINT=va_paint4, PVINV=va_pvinv, MIGR=va_migr, UPLW=va_uplw, PVBUILD=va_pvbuild, PVTILE=va_pvtile, TPRESS=va_tpress, TREL=va_trel6, TREL5=va_trel5, HSEL=va_hsel, TOPBAR=va_topbar, TBACT=va_tbact, TBTAP=va_tbtap, ROLLDRAW=va_rolldraw, HDRCOL=va_hdrcol, INFOW=va_infow, TREL4=va_trel4, MPOS=va_mpos, MDRAW=va_mdraw, MCLEAR=va_mclear, MTAP=va_mtap, ENC=va_enc4, FINDP=va_findp, STREAM=va_stream, ECHO=va_echo, SPSTOCK=va_spstock, SYNC=va_sync, SELCLIP=va_selclip, ADDTR=va_addtr, CLRTR=va_clrtr, ADDW=va_addw, CLRW=va_clrw, POSW=va_posw, STATEW=va_statew, POS2W=va_pos2w, PPTR=va_pptr, PARAMW=va_paramw2, RESTREAM=va_restream, DIRTY=va_dirty, RTICK=va_rtick, CNT=va_cnt, COND=va_cond, ABTAB=ab_va, CNTSET=va_cntset, S2U=va_s2u, U2S=va_u2s, EVTAB=evtab_va, BKD=va_bkd, FSYNC=va_fsync, NOFF=va_noff, TOGGLE=va_toggle, FILLTXT=va_filltxt, FILLCTOR=va_fillctor, MD1=va_md1, MD2=va_md2, FILLTILE=va_filltile, NCA=va_nca, NCB=va_ncb, NCC=va_ncc, INFN=va_infn, SLFIX=va_slfix, FXLAY=va_fxlay, FXLAYC=va_fxlayc, FXMARK=va_fxmark, FXAPPLY=va_fxapply, FXS13=va_fxs13, FXS12=va_fxs12, FXDRAW=va_fxdraw, FXINFO=va_fxinfo, FXBACK=va_fxback, SVHOOK=va_svhook, FXROWS=va_fxrows, FXTABS=va_fxtabs, FXPICK=va_fxpick, LABINIT=va_labinit, MODDESC=va_moddesc, MODBUILD=va_modbuild, MODEDIT=va_modedit, LEARNEN=va_learnen, CCIN=va_ccin, CCAPPLY=va_ccapply, FXMODCC=va_fxmodcc, CDDESC=va_cddesc, CDADD=va_cdadd, CDREC=va_cdrec, CDHAS=va_cdhas, CDEDIT=va_cdedit, LABFILL=va_labfill, LABRET=va_labret, CLIPCOL=va_clipcol, CLIPLAB=va_cliplab, CDNAMES=cd_names_va, SLTAB=sl_tab_va, MIDIT=va_midit, MIND=va_mind, MSTR=md_str_va, table=table_va)
+    return p, out, dict(desc=va_desc, owner=va_owner, A=va_a, B=va_b, C=va_c, N=va_name, T=va_title, TC=va_tcol, H1=va_h[0], H2=va_h[1], X=va_x, ACTV=va_actv, H3=va_h3, H4=va_h4, H5=va_h5, H6=va_h6, H7A=va_h7a, H7B=va_h7b, H7C=va_h7c, SCROLL=va_scroll, LSKIP=va_l, T0R=va_t0r, T0G=va_t0g, RD2=va_rd2, SH=va_sh, NB=va_nb, KNOB=va_knob, W1=va_w1, W2=va_w2, RO=va_ro, SH2=va_sh2, G1=va_g1, G2=va_g2, B2=va_b2, PROBE=va_probe, C2=va_c2, LAUNCH=va_launch5, C3=va_c3n, C3_OLD=va_c3e, C3M=va_c3m, COLOPEN=va_colopen, NAMEPREP=va_nameprep, NAMEFILL=va_namefill, EDITW=va_editw, NAMERET=va_nameret, COLRET=va_colret, ROWSEL=va_rowsel, PISEL=va_pisel, MIDIB=va_midib, ROWMK=va_rowmk, CPW=va_cpw, MCONS=va_mcons, TAP=va_tap, QTABLE=qtable_va, L3MAP=l3map_va, L3HOSTS=l3hosts_va, COLSTATE=va_colstate, PAINT=va_paint4, PVINV=va_pvinv, MIGR=va_migr, UPLW=va_uplw, PVBUILD=va_pvbuild, PVTILE=va_pvtile, TPRESS=va_tpress, TREL=va_trel6, TREL5=va_trel5, HSEL=va_hsel, TOPBAR=va_topbar, TBACT=va_tbact, TBTAP=va_tbtap, ROLLDRAW=va_rolldraw, HDRCOL=va_hdrcol, INFOW=va_infow, TREL4=va_trel4, MPOS=va_mpos, MDRAW=va_mdraw, MCLEAR=va_mclear, MTAP=va_mtap, ENC=va_enc4, FINDP=va_findp, STREAM=va_stream, ECHO=va_echo, SPSTOCK=va_spstock, SYNC=va_sync, SELCLIP=va_selclip, ADDTR=va_addtr, CLRTR=va_clrtr, ADDW=va_addw, CLRW=va_clrw, POSW=va_posw, STATEW=va_statew, POS2W=va_pos2w, PPTR=va_pptr, PARAMW=va_paramw2, RESTREAM=va_restream, DIRTY=va_dirty, RTICK=va_rtick, CNT=va_cnt, COND=va_cond, ABTAB=ab_va, CNTSET=va_cntset, S2U=va_s2u, U2S=va_u2s, EVTAB=evtab_va, BKD=va_bkd, FSYNC=va_fsync, NOFF=va_noff, TOGGLE=va_toggle, FILLTXT=va_filltxt, FILLCTOR=va_fillctor, MD1=va_md1, MD2=va_md2, FILLTILE=va_filltile, NCA=va_nca, NCB=va_ncb, NCC=va_ncc, INFN=va_infn, SLFIX=va_slfix, FXLAY=va_fxlay, FXLAYC=va_fxlayc, FXMARK=va_fxmark, FXAPPLY=va_fxapply, FXS13=va_fxs13, FXS12=va_fxs12, FXDRAW=va_fxdraw, FXINFO=va_fxinfo, FXBACK=va_fxback, SVHOOK=va_svhook, FXROWS=va_fxrows, FXTABS=va_fxtabs, FXPICK=va_fxpick, LABINIT=va_labinit, MODDESC=va_moddesc, MODBUILD=va_modbuild, MODEDIT=va_modedit, LEARNEN=va_learnen, CCIN=va_ccin, CCAPPLY=va_ccapply, FXMODCC=va_fxmodcc, CDDESC=va_cddesc, CDADD=va_cdadd, CDREC=va_cdrec, CDHAS=va_cdhas, CDEDIT=va_cdedit, LABFILL=va_labfill, LABRET=va_labret, CLIPCOL=va_clipcol, CLIPLAB=va_cliplab, CDNAMES=cd_names_va, SLTAB=sl_tab_va, MIDIT=va_midit, MIND=va_mind, MSTR=md_str_va, SILC=va_silc, SILP=va_silp, EMPS=va_emps, RECL=va_recl, AFW=va_afw, AFP=va_afp, PADSKIP=va_padskip, SETTOP=va_settop, KFRAME=va_kframe, KCON=va_kcon, KPOST=va_kpost, KACT=va_kact, KIN=va_kin, KDR=va_kdr, KIDENT=va_kident, KECHO=va_kecho, KCC=va_kcc, KCLK=va_kclk, KPLAY=va_kplay, KLED=va_kled, UNOTE=va_unote, USOFW=va_usofw, table=table_va)
 
 
 def main():

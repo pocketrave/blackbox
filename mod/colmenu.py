@@ -136,14 +136,19 @@ def colret(va, L, selclip_va, clear_kbd=False, kbdf_off=None):
     return c
 
 
-def c3n(va, L, va_c, va_colret, va_mcons, va_launch):
-    """HOOK_C: stock call + cave C, then COLRET, MCONS, LAUNCH."""
+def c3n(va, L, va_c, va_colret, va_mcons, va_launch, va_silp=None, va_emps=None):
+    """HOOK_C: stock call + cave C, then COLRET, MCONS, LAUNCH; v073: then SILP (non-host cells stay stopped);
+    v088: EMPS before LAUNCH (columns whose clip has no notes are stopped)."""
     c = T.push_lo([4], lr=True)
     c += T.bl(va + len(c), va_c)
     c += T.push_lo([0, 1, 2, 3])
     c += T.bl(va + len(c), va_colret)
     c += T.bl(va + len(c), va_mcons)
+    if va_emps is not None:
+        c += T.bl(va + len(c), va_emps)
     c += T.bl(va + len(c), va_launch)
+    if va_silp is not None:
+        c += T.bl(va + len(c), va_silp)
     c += T.pop_lo([0, 1, 2, 3])
     c += T.pop_lo([4], pc=True)
     return c

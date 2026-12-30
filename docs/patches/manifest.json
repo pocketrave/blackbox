@@ -1,6 +1,13 @@
 {
- "latest": "v070",
+ "latest": "v089",
  "releases": [
+  {
+   "version": "v089",
+   "label": "3.1.9(89)",
+   "file": "v089.json",
+   "date": "2026-12-30",
+   "output_sha256": "bb9ac235f19bd925d534ae62d6e836ff7d1a3f1f6e65ad2e683f2209736a3c5c"
+  },
   {
    "version": "v070",
    "label": "3.1.9(70)",

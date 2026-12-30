@@ -433,9 +433,12 @@ def enc(va, L, dirty_va=None, selclip_va=None, header=False):
 SETPARAM_FN = 0x08093ECC                    # local SetParam(owner, id, value): no engine post
 
 
-def selclip(va, L, table_va, guard=False):
+def selclip(va, L, table_va, guard=False, afp_va=None):
     """Select the L3-selected clip's own record for INFO / the editors: UI 0xC0 of its cell := its pattern
-    (local), then SelectSeqCell(cell) unless [session+0x8CC1] == 1. Clobbers r0-r3."""
+    (local), then SelectSeqCell(cell) unless [session+0x8CC1] == 1. Clobbers r0-r3.
+    v074 afp_va: on the two paths without SelectSeqCell (header selected, [S+0x8CC1] == 1) call AFP, one 0xAF
+    post of the column host, so the keyboard follows every selection change."""
+    skip = "out" if afp_va is None else "post"
     FR = 24                                 # 16 pushed + 24 = 40: [sp..+15] msg, [sp+16] pattern
     c = T.push_lo([4, 5, 6], lr=True)
     c += T.sub_sp_imm(FR)
@@ -446,7 +449,7 @@ def selclip(va, L, table_va, guard=False):
     c += T.ldrb_imm(1, 3, 1)
     if guard:                               # v047: sel_n 0xFF = a header: no clip to select
         c += T.cmp_imm(1, 9)
-        c += T.b_cond_w(va + len(c), "hi", L.get("out", va))
+        c += T.b_cond_w(va + len(c), "hi", L.get(skip, va))
     c += T.movs_imm8(2, 10)
     c += T.muls(0, 2)
     c += T.adds_reg(0, 0, 1)                # kn
@@ -488,7 +491,7 @@ def selclip(va, L, table_va, guard=False):
     c += T.ldr_imm32(0, LA.SESSION + AUTOLAUNCH)
     c += T.ldrb_imm(0, 0, 0)
     c += T.cmp_imm(0, 1)
-    c += T.b_cond_w(va + len(c), "eq", L.get("out", va))
+    c += T.b_cond_w(va + len(c), "eq", L.get(skip, va))
     c += T.movs_imm8(0, 0)
     for off in (0, 4, 8, 12):
         c += T.str_sp(0, off)
@@ -503,7 +506,98 @@ def selclip(va, L, table_va, guard=False):
     c += T.strh_imm(0, 1, 4)
     c += T.ldr_imm32(0, LA.SESSION)
     c += T.bl(va + len(c), SELECT)
+    if afp_va is not None:
+        c += T.b_short(va + len(c), L.get("out", va))
+        L["post"] = va + len(c)
+        c += T.bl(va + len(c), afp_va)
     L["out"] = va + len(c)
     c += T.add_sp_imm(FR)
     c += T.pop_lo([4, 5, 6], pc=True)
+    return c
+
+
+# v075 knob map on the SEQS clip grid: TL (0) and TR (2) = columns, BL (1) and BR (3) = rows (with the header row).
+# The old BR scroll goes away: a row move scrolls so that the selected row AND the row below it (the second
+# yellow MIDI row) stay visible. Steps come from the stock value objects as before: columns through the TR object
+# +0x1AB0, rows through the TL object +0x1A98 (both count 16, wrap); the scroll writes the BR object +0x1AE0 (v076 SETTOP).
+COLS_OBJ, ROWS_OBJ, BR_OBJ = 0x1AB0, 0x1A98, 0x1AE0
+VISIBLE = 5                                  # rows on screen (top 0..5)
+
+
+def enc2(va, L, dirty_va, selclip_va, settop_va):
+    """At 0x080B54A8 (SEQS msg 0x32 = encoder): r1 = msg, r5 = view. Uses r0-r3 (r4 / r6 saved)."""
+    c = T.ldr_imm(3, 1, 0xC)                 # displaced 1: r3 = encoder index
+    c += T.cmp_imm(3, 3)
+    c += T.b_cond(va + len(c), "ls", L.get("ours", va))
+    c += T.ldr_imm(1, 1, 0x10)               # displaced 2: r1 = delta
+    c += T.bw(va + len(c), ENC_BACK)
+    L["ours"] = va + len(c)
+    c += T.push_lo([4, 6])                   # 8 B: sp stays 8-aligned (handler frame) at the bl
+    c += T.movs_imm8(4, 1)
+    c += T.ands_reg(4, 3)                    # r4 = 1: rows (BL / BR), 0: columns (TL / TR)
+    c += T.ldr_imm(1, 1, 0x10)               # r1 = raw delta
+
+    def obj(c, rd, tag):
+        c += T.movw(rd, COLS_OBJ)
+        c += T.cmp_imm(4, 0)
+        c += T.b_cond(va + len(c), "eq", L.get(tag, va))
+        c += T.movw(rd, ROWS_OBJ)
+        L[tag] = va + len(c)
+        c += T.add_reg(rd, 5)
+        return c
+    c = obj(c, 0, "obj")
+    c += T.ldr_imm(6, 0, 0xC)                # r6 = old position
+    c += T.bl(va + len(c), VALUE_UPDATE)
+    c = obj(c, 0, "obj2")
+    c += T.ldr_imm(0, 0, 0xC)                # new position
+    c += T.subs_reg(1, 0, 6)                 # d = new - old
+    c += T.b_cond_w(va + len(c), "eq", L.get("done", va))
+    c = obj(c, 2, "obj3")                    # d mod count into -count/2 .. count/2 (the objects wrap)
+    c += T.ldr_imm(2, 2, 0x10)               # count
+    c += T.cmp_imm(1, 0)
+    c += T.b_cond(va + len(c), "ge", L.get("dpos", va))
+    c += T.adds_reg(1, 1, 2)
+    L["dpos"] = va + len(c)
+    c += T.lsls_imm(3, 1, 1)
+    c += T.cmp_reg(3, 2)
+    c += T.b_cond(va + len(c), "lt", L.get("stepok", va))
+    c += T.subs_reg(1, 1, 2)
+    L["stepok"] = va + len(c)
+    c = _state(c, va, L, 2, "done")          # r2 = mod state (uses r3)
+    c += T.adds_imm8(2, SEL_OFF)             # r2 = &sel
+    c += T.cmp_imm(4, 0)
+    c += T.b_cond(va + len(c), "ne", L.get("rowsk", va))
+    c += T.ldrb_imm(3, 2, 0)                 # columns
+    c += T.adds_reg(3, 3, 1)
+    c = _clamp(c, va, L, "k", 3, 7)
+    c += T.strb_imm(3, 2, 0)
+    c += T.b_short(va + len(c), L.get("done", va))
+    L["rowsk"] = va + len(c)
+    c += T.ldrb_imm(3, 2, 1)
+    c += T.cmp_imm(3, 0xFF)                  # v047: the header row (sel_n 0xFF) sits above row 1
+    c += T.b_cond(va + len(c), "ne", L.get("rows", va))
+    c += T.cmp_imm(1, 0)
+    c += T.b_cond_w(va + len(c), "le", L.get("done", va))
+    c += T.subs_imm(3, 1, 1)                 # down from the header: row 1 (+ further steps)
+    c += T.b_short(va + len(c), L.get("clampn", va))
+    L["rows"] = va + len(c)
+    c += T.adds_reg(3, 3, 1)
+    c += T.cmp_imm(3, 0)
+    c += T.b_cond(va + len(c), "ge", L.get("clampn", va))
+    c += T.ldrb_imm(0, 2, 1)
+    c += T.strb_imm(0, 2, 28)                # hdrsel.LAST_OFF: the clip row left behind
+    c += T.movs_imm8(0, 0xFF)
+    c += T.strb_imm(0, 2, 1)
+    c += T.b_short(va + len(c), L.get("done", va))
+    L["clampn"] = va + len(c)
+    c = _clamp(c, va, L, "n", 3, 9)
+    c += T.strb_imm(3, 2, 1)
+    c += T.mov_reg(0, 5)
+    c += T.mov_reg(1, 3)
+    c += T.bl(va + len(c), settop_va)        # v076: korg.settop (v075 lagged: hysteresis of the stock update)
+    L["done"] = va + len(c)
+    c += T.bl(va + len(c), selclip_va)       # the editor target follows the highlight
+    c += T.bl(va + len(c), dirty_va)         # repaint now, also while stopped
+    c += T.pop_lo([4, 6])
+    c += T.bw(va + len(c), ENC_DONE)
     return c

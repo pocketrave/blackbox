@@ -23,8 +23,9 @@ C_SEL_TXT = 15                              # white text on the blue selected he
 INFO_SITES = (0x080A303A, 0x080A3052)       # bl SetView with r1 = 0x12 (INFO -> piano roll) in the button dispatcher
 
 
-def hsel(va, L):
-    """(r0 k): select header k (remember the clip row), start the flash. Leaf, clobbers r0-r3."""
+def hsel(va, L, afp_va=None):
+    """(r0 k): select header k (remember the clip row), start the flash. Leaf, clobbers r0-r3.
+    v074 afp_va: then tail-call AFP (one 0xAF post of column k's host; AAPCS, keeps r4-r11) instead of bx lr."""
     c = T.ldr_imm32(1, P5.DESC_ARRAY_PTR)
     c += T.ldr_imm(1, 1, 0)
     c += T.cmp_imm(1, 0)
@@ -46,6 +47,8 @@ def hsel(va, L):
     c += T.ldr_imm32(3, FLASH_T_OFF - TC.SEL_OFF)
     c += T.add_reg(3, 1)
     c += T.str_imm(2, 3, 0)
+    if afp_va is not None:
+        c += T.bw(va + len(c), afp_va)
     L["ret"] = va + len(c)
     c += T.bx(14)
     return c

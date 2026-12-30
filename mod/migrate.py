@@ -87,8 +87,9 @@ def loadw(va, L, migr_va):
     return c
 
 
-def uplw(va, L, migr_va):
-    """b.w from the upload-all loop's first instruction: MIGR every cell, restore r0-r4 / lr, sl = 0, continue."""
+def uplw(va, L, migr_va, silc_va=None):
+    """b.w from the upload-all loop's first instruction: MIGR every cell, restore r0-r4 / lr, sl = 0, continue.
+    v073 (silc_va): then SILC(0): 0xBE = 0 on the 12 non-host cells, before the loop's SendPatterns post it."""
     c = T.push_lo([0, 1, 2, 3, 4], lr=True)  # 24 B: sp stays 8-aligned
     c += T.movs_imm8(4, 0)
     L["loop"] = va + len(c)
@@ -100,6 +101,9 @@ def uplw(va, L, migr_va):
     c += T.adds_imm8(4, 1)
     c += T.cmp_imm(4, 20)
     c += T.b_cond(va + len(c), "ne", L.get("loop", va))
+    if silc_va is not None:
+        c += T.movs_imm8(0, 0)               # no Notify: SendPattern posts the cleared 0xBE
+        c += T.bl(va + len(c), silc_va)
     c += T.ldr_sp(0, 20)
     c += T.mov_reg(14, 0)                    # lr back
     c += T.pop_lo([0, 1, 2, 3, 4])

@@ -127,11 +127,12 @@ def cave_a(va, L):
     return c
 
 
-def cave_b(va, L):
+def cave_b(va, L, prev=NOTE_PREV, nxt=NOTE_NEXT):
+    """v075: prev / nxt = the preset previous / next notes (101 / 102 from v075; 109 / 110 before)."""
     c = b""
-    c += T.cmp_imm(7, NOTE_PREV)
+    c += T.cmp_imm(7, prev)
     c += T.b_cond(va + len(c), "eq", L.get("prev", va))
-    c += T.cmp_imm(7, NOTE_NEXT)
+    c += T.cmp_imm(7, nxt)
     c += T.b_cond(va + len(c), "eq", L.get("next", va))
     c += T.cmp_imm(2, 0)
     c += T.b_cond_w(va + len(c), "eq", CBZ_TARGET)

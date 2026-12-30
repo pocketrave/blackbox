@@ -5,7 +5,8 @@ PAINT(view, ctx): container draw (status label); hide the 33 stock widgets (16 c
 right panel: +0x30 hidden, +0x31 dirty); if ctx byte 0 or 1 (full / bar pass), repaint the grid.
 COLSTATE(k): from host H(k) (+0xC24 pending read first, +0xC20 current, +0x5B running) and the engine
 table [[0x2400A9C0+0x9A74] + 0x126D0 + 12*(row*5+col)] = {step, ?, state(-100 stopped)} write
-mod state +36+4k = {play_n, pend_n, u16 progress}. y-up coordinates: top-down y = 240 - y - h.
+mod state +36+4k = {play_n, pend_n, u16 progress}. play_n: row, 0xFF stopped, 0xFE (v072) armed and waiting for
+the quantized start (engine state -200). y-up coordinates: top-down y = 240 - y - h.
 """
 import struct
 
@@ -19,6 +20,7 @@ H1_L3 = bytes.fromhex("0621")                 # knob count 6 -> top 0..5 (v006 h
 FILLRECT, RECTOUTL, TEXT1X = 0x0808EA22, 0x0808E994, 0x0808F23C
 CORE_PTR, ENG_TAB = 0x2400A9C0 + 0x9A74, 0x126D0
 COL_OFF = 36
+MARK_EMPTY = 0xFE                             # v088 pend_n: the marked clip has no notes (never a row)
 TOP_OFF = 0x1AEC
 SECT_NAME0 = 0x29C0 + 24 * 0x30 + 0x2C        # session offset of section 24's name pointer
 DIGITS = b"".join(bytes([0x31 + k, 0]) for k in range(8))
@@ -70,7 +72,8 @@ def _slot_to_n(c, va, L, tag, inv_va):
     return c
 
 
-def colstate(va, L, hosts_va, inv_va, eng_va):
+def colstate(va, L, hosts_va, inv_va, eng_va, empty_table_va=None):
+    """empty_table_va (v088, l3map table): a marked clip without notes gets pend_n = MARK_EMPTY (no white frame)."""
     c = T.push_lo([4, 5, 6, 7], lr=True)
     c += T.sub_sp_imm(12)                     # [sp] current slot address, [sp+4] step
     c += T.mov_reg(4, 0)                      # r4 = k
@@ -134,6 +137,25 @@ def colstate(va, L, hosts_va, inv_va, eng_va):
     c = _slot_to_n(c, va, L, "m", inv_va)
     c += T.strb_imm(0, 5, 1)
     L["marked"] = va + len(c)
+    if empty_table_va is not None:            # v088: the marker never sits on an empty clip
+        c += T.ldrb_imm(0, 5, 1)
+        c += T.cmp_imm(0, 9)
+        c += T.b_cond(va + len(c), "hi", L.get("hasnotes", va))
+        c += T.movs_imm8(1, 10)
+        c += T.muls(1, 4)
+        c += T.adds_reg(0, 0, 1)
+        c += T.lsls_imm(0, 0, 1)
+        c += T.ldr_imm32(1, empty_table_va)
+        c += T.add_reg(1, 0)
+        c += T.ldrh_imm(0, 1, 0)
+        c += T.ldr_imm32(1, LA.SESSION + 0x1C)
+        c += T.add_reg(1, 0)
+        c += T.ldr_imm(0, 1, 0)               # event count of the marked clip's record
+        c += T.cmp_imm(0, 0)
+        c += T.b_cond(va + len(c), "ne", L.get("hasnotes", va))
+        c += T.movs_imm8(0, MARK_EMPTY)
+        c += T.strb_imm(0, 5, 1)
+        L["hasnotes"] = va + len(c)
     # running and engine not stopped
     c += T.mov_reg(3, 6)
     c += T.adds_imm8(3, 0x5B)
@@ -150,10 +172,19 @@ def colstate(va, L, hosts_va, inv_va, eng_va):
     c += T.ldrh_imm(2, 3, 0)
     c += T.add_reg(1, 2)                      # r1 = engine entry
     c += T.ldr_imm(2, 1, 8)                   # state
-    c += T.movs_imm8(3, 100)
-    c += T.negs(3, 3)
-    c += T.cmp_reg(2, 3)
-    c += T.b_cond_w(va + len(c), "eq", L.get("ret", va))
+    # v071: any negative state = not playing (-100 stopped, -200 armed and
+    # waiting for the quantized start; the -200 wait drew a ghost frame)
+    # v072: -200 writes play_n = 0xFE ("waiting", never a row): no frame / bar /
+    # underline / playhead, but TAP still sees "not stopped", so a second tap on
+    # the waiting clip only selects it (v071 sent a column stop on 0xFF)
+    c += T.cmp_imm(2, 0)
+    c += T.b_cond(va + len(c), "ge", L.get("live", va))
+    c += T.adds_imm8(2, 200)                  # -200 -> 0
+    c += T.b_cond_w(va + len(c), "ne", L.get("ret", va))
+    c += T.movs_imm8(0, 0xFE)
+    c += T.strb_imm(0, 5, 0)                  # play_n = waiting
+    c += T.bw(va + len(c), L.get("ret", va))
+    L["live"] = va + len(c)
     c += T.ldr_imm(2, 1, 0)
     c += T.str_sp(2, 4)                       # step
     c += T.ldr_sp(0, 0)
@@ -259,6 +290,65 @@ def rowmark(va, L):
     return c
 
 
+def rowmark2(va, L):
+    """(r0 view, r1 surface): v075, one 3-px corner bracket around the two MIDI rows: the selected row (notes
+    111-118) and the row below it (notes 103-110), as one 320 x 80 band. Only the selected row's band (320 x 40)
+    when there is no row below (row 10) or the row below is scrolled out of view; nothing when the selected row is
+    out of view or a header is selected (as v043)."""
+    c = T.push_lo([4, 5, 6], lr=True)
+    c += T.sub_sp_imm(16)                     # 16 + 16 = 32: [sp] rect
+    c += T.mov_reg(6, 1)
+    c += T.ldr_imm32(1, P5.DESC_ARRAY_PTR)
+    c += T.ldr_imm(1, 1, 0)
+    c += T.cmp_imm(1, 0)
+    c += T.b_cond_w(va + len(c), "eq", L.get("out", va))
+    c += T.ldr_imm32(2, LA.STATE_OFF + SEL_OFF + 1)
+    c += T.add_reg(1, 2)
+    c += T.ldrb_imm(4, 1, 0)                  # selected row n
+    c += T.ldr_imm32(2, TOP_OFF)
+    c += T.add_reg(0, 2)
+    c += T.ldr_imm(0, 0, 0)
+    c += T.cmp_imm(0, 5)
+    c += T.b_cond(va + len(c), "ls", L.get("topok", va))
+    c += T.movs_imm8(0, 5)
+    L["topok"] = va + len(c)
+    c += T.movs_imm8(2, 0)                    # extra height: 40 = the row below is drawn too
+    c += T.cmp_imm(4, 9)
+    c += T.b_cond(va + len(c), "cs", L.get("one", va))
+    c += T.movs_imm8(2, 40)
+    L["one"] = va + len(c)
+    c += T.subs_reg(4, 4, 0)                  # i = n - top
+    c += T.cmp_imm(4, 4)
+    c += T.b_cond_w(va + len(c), "hi", L.get("out", va))
+    c += T.b_cond(va + len(c), "ne", L.get("vis", va))
+    c += T.movs_imm8(2, 0)                    # i = 4: the row below is out of view
+    L["vis"] = va + len(c)
+    c += T.movs_imm8(0, 40)
+    c += T.muls(4, 0)
+    c += T.movs_imm8(5, 161)
+    c += T.subs_reg(5, 5, 4)                  # 161 - 40 i = the selected band's bottom y
+    c += T.subs_reg(5, 5, 2)                  # r5 = bracket bottom y
+    c += T.mov_reg(4, 2)                      # r4 = extra height
+    for dx, dy, w, h in ROWMK:
+        c = _imm(c, 0, dx); c += T.str_sp(0, RECT)
+        if dy:
+            c += T.adds_reg(0, 5, 4)
+            c += T.adds_imm8(0, dy)
+        else:
+            c += T.mov_reg(0, 5)
+        c += T.str_sp(0, RECT + 4)
+        c += T.movs_imm8(0, w); c += T.str_sp(0, RECT + 8)
+        c += T.movs_imm8(0, h); c += T.str_sp(0, RECT + 12)
+        c += T.add_rd_sp(0, RECT)
+        c += T.movs_imm8(1, C_ROWMK)
+        c += T.mov_reg(2, 6)
+        c += T.bl(va + len(c), FILLRECT)
+    L["out"] = va + len(c)
+    c += T.add_sp_imm(16)
+    c += T.pop_lo([4, 5, 6], pc=True)
+    return c
+
+
 def paint(va, L, colstate_va, table_va, digits_va, rtick_va=None, menudraw_va=None, pvtile_va=None,
           rowmark_va=None, hdrcol_va=None, filltile_va=None, clipcol_va=None, cliplab_va=None):
     c = T.push_lo([4, 5, 6, 7], lr=True)
@@ -334,8 +424,8 @@ def paint(va, L, colstate_va, table_va, digits_va, rtick_va=None, menudraw_va=No
         c += T.bl(va + len(c), TEXT1X)
         c = _col_ptr(c, 3, k)
         c += T.ldrb_imm(0, 3, 0)
-        c += T.cmp_imm(0, 0xFF)
-        c += T.b_cond(va + len(c), "eq", L.get("nomark%d" % k, va))
+        c += T.cmp_imm(0, 0xFE)                # v072: 0xFE (waiting) and 0xFF (stopped): no underline
+        c += T.b_cond(va + len(c), "cs", L.get("nomark%d" % k, va))
         c = _rect(c, va, FILLRECT, x + 2, 202, 36, 2, C_BAR)
         L["nomark%d" % k] = va + len(c)
         for i in range(5):

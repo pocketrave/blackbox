@@ -8,12 +8,14 @@ your own risk; modified firmware may affect your warranty. It has been tested on
 ## What it adds
 
 - Boots into SEQS instead of PADS.
-- L3 clip launcher: 8 columns x 5 rows, launches quantized to PrCh Quant.
+- L3 clip launcher: 8 columns x 10 rows (5 visible), launches quantized. SEQS knobs: TL / TR select the column,
+  BL / BR the row; the grid scrolls along.
 - Per-clip Duty / Quant / Step Len / Step Count, so polyrhythms are possible (a 5-step clip loops every 5 steps).
 - Step Len and Quant Size go down to 1/64T and 1/128.
 - Column page (long press a column header): Step Mode, MIDI Out, and rename with the stock keyboard.
 - CLEAR / UNDO menu (long press a clip).
-- MIDI notes 109 / 110 select the previous / next preset; notes 111-118 launch or stop columns 1-8.
+- MIDI notes on the Global In channel: 111-118 launch or stop columns 1-8 in the selected row, 103-110 in the row below
+  it, 101 / 102 select the previous / next preset. Yellow corners frame the two rows.
 - PrCh Quant setting in TOOLS > Clock, kept across power cycles.
 - Colour-blind-safe palette.
 - 12x16 Spleen font for the large text.
@@ -40,7 +42,44 @@ your own risk; modified firmware may affect your warranty. It has been tested on
   DLY / RVB menu.
 - A green "M" left of the counter lights for 150 ms on each incoming MIDI Note On / Note Off / CC (MIDI IN and
   USB-A host, any channel).
+- Korg nanoKONTROL2 as a control surface on the USB-A port, see below.
+- An external keyboard (TOOLS "MIDI Seq" channel) plays the instrument and MIDI channel of the selected clip's column,
+  for every row. REC + PLAY starts the column of the selected clip.
+- Clips without notes are neither framed nor started; clips that a preset stored in cells the grid does not play stay
+  silent.
+- A MIDI note on the Global In channel no longer switches Song Mode on by itself.
+- USB host: a fix and a watchdog for the receive channel, which could stop after heavy controller traffic.
 - Splash shows `3.1.9(NN)`, the mod release number.
+
+### Changed since v070
+
+- **Preset previous / next moved from notes 109 / 110 to 101 / 102.** 103-110 now launch the row below the selected one.
+- The SEQS knobs work differently: TL / TR column, BL / BR row (before: TL row, TR column, BR scroll).
+
+### Korg nanoKONTROL2
+
+Plug it into the USB-A port and set TOOLS > Main > **Ctrl Surface** to nanoKONTROL2 (default: None). Then these notes are
+taken from the USB port on any MIDI channel and are not passed on to MIDI OUT:
+
+| Control | Note | Action |
+|---|---|---|
+| S 1-8 | 111-118 | launch / stop columns 1-8, upper framed row |
+| M 1-8 | 103-110 | the same, lower framed row |
+| R 1-8 | 0-7 | stop columns 1-8 |
+| MARKER < / > | 8 / 9 | move the frame 2 rows up / down |
+| REW / FF | 10 / 11 | move the frame 1 row up / down |
+| MARKER SET | 12 | stop all columns |
+| CYCLE (held) | 13 | FILL on all columns |
+| STOP / PLAY / REC | 14 / 15 / 16 | the front-panel buttons |
+| TRACK < / > | 101 / 102 | previous / next preset |
+
+The Korg does not send these notes from the factory. Set them once in the KORG KONTROL Editor: CC mode, all buttons Note
+and Momentary, group 1-8 on MIDI channel 1-8, the transport buttons on channel 16, and **LED Mode: External**, so that the
+Blackbox can light the buttons. S / M light where the framed cell has notes and blink while that clip plays, R is always
+lit, PLAY is lit while the Blackbox sends clock.
+
+Knobs and faders: every CC of the nanoKONTROL2 goes to MIDI OUT with every MIDI Out setting, next to clock and notes.
+One exception: CC 16 on channels 1-8 leaves as CC 0-7 on channel 16.
 
 ### Known issues
 
@@ -51,6 +90,11 @@ your own risk; modified firmware may affect your warranty. It has been tested on
   the two overwrite each other. Amount 0 % sets the send to 0 on every CC.
 - The pad page opened from the FX send page leaves an empty strip where the tabs are on the normal pad page.
 - The MIDI "M" does not light while a preset loads (the stock firmware drops incoming notes and CC then).
+- While Ctrl Surface is on, the Korg's CCs cannot be recorded or used as a modulation source in the Blackbox. From any
+  other USB controller, CC 16 and CC 40 on channels 1-8 are also taken and sent to MIDI OUT.
+- With "USB Dev Out" on, sequence notes 0-7 and 103-118 on channels 1-8 can switch a Korg LED for up to a second.
+- If the Korg is unplugged while CYCLE is held, FILL stays on until CYCLE is pressed and released again.
+- The blink speed of the Korg buttons is fixed; it does not follow the tempo.
 
 ## Install
 
@@ -69,11 +113,11 @@ Put the stock image at `firmware/BLACKBOX-3.1.9.bin` (see `firmware/README.md`),
 
 ```
 pip install -r requirements.txt
-python mod/build.py 70
+python mod/build.py 89
 ```
 
-The result is byte-identical to release v070: check `out/BLACKBOX.bin` against `output_sha256` in
-`docs/patches/v070.json`. Tests: `python -m pytest tests -q` and `node --test tests/js/patcher.test.mjs`.
+The result is byte-identical to release v089: check `out/BLACKBOX.bin` against `output_sha256` in
+`docs/patches/v089.json`. Tests: `python -m pytest tests -q` and `node --test tests/js/patcher.test.mjs`.
 
 ## How it works
 
